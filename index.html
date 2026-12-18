@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Mapa de trenes de Madrid: Metro, Cercanías, Regionales y AVE</title>
+<meta name="description" content="Mapa interactivo con todas las líneas de Metro, Metro Ligero, Cercanías Renfe, Regionales, Avant y Alta Velocidad de la Comunidad de Madrid y sus estaciones.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+#map{position:absolute;inset:0}
+#top{position:absolute;top:10px;left:10px;right:10px;z-index:1000;display:flex;gap:8px;pointer-events:none}
+#top>*{pointer-events:auto}
+#q{flex:1;min-width:0;padding:11px 14px;border:0;border-radius:24px;box-shadow:0 2px 8px #0003;font-size:16px}
+.btn{border:0;background:#fff;border-radius:24px;box-shadow:0 2px 8px #0003;padding:0 14px;font-size:15px;font-weight:600;cursor:pointer;height:42px;white-space:nowrap}
+#res{position:absolute;top:58px;left:10px;right:10px;z-index:1000;background:#fff;border-radius:12px;box-shadow:0 2px 10px #0003;max-height:45vh;overflow:auto;display:none}
+#res div{padding:10px 14px;border-bottom:1px solid #eee;cursor:pointer;font-size:15px}
+#panel{position:absolute;z-index:1001;background:#fff;box-shadow:0 -2px 14px #0004;overflow:auto;transition:transform .25s;
+ left:0;right:0;bottom:0;max-height:70vh;border-radius:16px 16px 0 0;transform:translateY(105%);padding:6px 14px 18px}
+#panel.open{transform:none}
+@media(min-width:800px){#panel{left:auto;top:62px;right:10px;bottom:auto;width:330px;border-radius:12px;max-height:calc(100vh - 80px)}#res{right:auto;width:420px}}
+#panel h3{margin:14px 0 6px;font-size:15px;display:flex;align-items:center;gap:8px}
+#panel h3 label{flex:1}
+.ln{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:14px}
+.chip{display:inline-flex;align-items:center;justify-content:center;min-width:34px;height:20px;padding:0 6px;border-radius:10px;color:#fff;font-size:12px;font-weight:700;text-shadow:0 0 2px #0008;border:1px solid #0002}
+.grip{width:44px;height:5px;background:#ccc;border-radius:3px;margin:4px auto 2px}
+.close{float:right;border:0;background:none;font-size:22px;cursor:pointer}
+.leaflet-popup-content{font-size:14px;margin:10px 12px}
+.leaflet-popup-content b{font-size:15px}
+.pl{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.small{color:#666;font-size:12px}
+#legend{font-size:12px;color:#555;margin-top:10px;line-height:1.5}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="top">
+ <input id="q" placeholder="Buscar estación…" autocomplete="off">
+ <button class="btn" id="loc" title="Mi ubicación">📍</button>
+ <button class="btn" id="tog">Capas</button>
+</div>
+<div id="res"></div>
+<div id="panel">
+ <div class="grip"></div>
+ <button class="close" id="cls">×</button>
+ <div id="layers"></div>
+ <div id="legend"></div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="data/data.js"></script>
+<script>
+const D=window.DATA;
+const CATS=[
+ ['metro','🚇 Metro de Madrid'],
+ ['ligero','🚊 Metro Ligero y Tranvía'],
+ ['cercanias','🚆 Cercanías Renfe'],
+ ['regional','🚞 Regionales, Media Distancia y Avant'],
+ ['alta','🚄 Alta Velocidad y Larga Distancia'],
+];
+const TYPE={subway:'Metro',light_rail:'Metro Ligero / Tranvía',train:'Tren (Renfe / Adif)'};
+const map=L.map('map',{preferCanvas:true,zoomControl:false}).setView([40.4168,-3.7038],12);
+L.control.zoom({position:'bottomleft'}).addTo(map);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',
+ attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · © CARTO'}).addTo(map);
+const canvas=L.canvas({padding:.5,tolerance:8});
+
+// line lookup and which lines use each track segment
+const LINES={};D.lines.forEach(l=>LINES[l.id]=l);
+const wayUse={};D.lines.forEach(l=>l.ways.forEach(w=>(wayUse[w]=wayUse[w]||[]).push(l.id)));
+const natural=(a,b)=>a.localeCompare(b,'es',{numeric:true});
+function chip(id){const l=LINES[id];if(!l)return'';const light=/^#(f|e|d)/i.test(l.colour)&&!/^#(e50|de0|d0)/i.test(l.colour);
+ return `<span class="chip" style="background:${l.colour};${light?'color:#222;text-shadow:none':''}">${l.ref}</span>`}
+const catName=c=>(CATS.find(x=>x[0]===c)||[,''])[1];
+
+// tracks (infrastructure)
+const trackLayers={1:L.layerGroup(),0:L.layerGroup()};
+D.tracks.forEach(t=>{L.polyline(t.c,{renderer:canvas,color:t.h?'#7b4aa8':'#999',weight:t.h?2:1.5,opacity:.6,dashArray:t.h?null:'4 3'})
+ .bindPopup(`<b>${t.n||'Vía de ferrocarril'}</b><br>${t.h?'Línea de Alta Velocidad (ancho estándar)':'Línea convencional (ancho ibérico)'}${t.m?'<br>Velocidad máx.: '+t.m+' km/h':''}${t.e&&t.e!=='no'?'<br>Electrificada':''}`)
+ .addTo(trackLayers[t.h])});
+
+// service lines
+const ORDER={alta:1,regional:2,cercanias:3,ligero:4,metro:5};
+const lineLayers={};
+[...D.lines].sort((a,b)=>ORDER[a.cat]-ORDER[b.cat]).forEach(l=>{
+ const g=L.layerGroup();const w=l.cat==='metro'?4:l.cat==='ligero'?3.5:l.cat==='cercanias'?4:3;
+ l.ways.forEach(id=>{const c=D.ways[id];if(!c)return;
+  if(l.id==='metro:R')L.polyline(c,{renderer:canvas,color:'#444',weight:w+2,interactive:false}).addTo(g);
+  L.polyline(c,{renderer:canvas,color:l.colour,weight:w,opacity:.9}).on('click',e=>{
+   const others=(wayUse[id]||[]).slice().sort(natural);
+   L.popup().setLatLng(e.latlng).setContent(`${chip(l.id)} <b>${catName(l.cat).replace(/^\S+ /,'')}</b><div class="small">${l.names.slice(0,4).join('<br>')}${l.names.length>4?'<br>…':''}</div>
+    <div style="margin-top:8px"><b style="font-size:13px">Trenes que pasan por este tramo:</b></div><div class="pl">${others.map(chip).join('')}</div>`).openOn(map)}).addTo(g)});
+ lineLayers[l.id]=g;g.addTo(map)});
+
+// stations
+const stLayers={subway:L.layerGroup(),light_rail:L.layerGroup(),train:L.layerGroup()};
+const stMarkers=[];
+D.stations.forEach(s=>{const col=s.l.length?LINES[s.l[0]].colour:'#666';
+ const r=s.t==='train'?6:5;
+ const m=L.circleMarker(s.p,{renderer:canvas,radius:r,color:s.t==='train'?'#c00':'#222',weight:2,fillColor:'#fff',fillOpacity:1})
+ .bindPopup(`<b>${s.n}</b><div class="small">${TYPE[s.t]}</div><div class="pl">${s.l.slice().sort(natural).map(chip).join('')||'<span class="small">Sin líneas asignadas</span>'}</div>`);
+ m.addTo(stLayers[s.t]);stMarkers.push([s,m])});
+function zoomStations(){const z=map.getZoom();
+ [['train',9],['light_rail',12],['subway',12]].forEach(([k,min])=>{const on=z>=min&&stOn[k];on?map.addLayer(stLayers[k]):map.removeLayer(stLayers[k])});}
+const stOn={subway:true,light_rail:true,train:true};
+map.on('zoomend',zoomStations);zoomStations();
+
+// layer panel
+let html='';
+CATS.forEach(([c,name])=>{const ls=D.lines.filter(l=>l.cat===c).sort((a,b)=>natural(a.ref,b.ref));if(!ls.length)return;
+ html+=`<h3><input type="checkbox" checked data-cat="${c}" id="c_${c}"><label for="c_${c}">${name}</label></h3>`;
+ ls.forEach(l=>html+=`<label class="ln"><input type="checkbox" checked data-line="${l.id}">${chip(l.id)}<span class="small">${(l.names[0]||'').replace(/^(Tren |Línea |Train )/,'').slice(0,46)}</span></label>`)});
+html+=`<h3>🚉 Estaciones</h3>
+<label class="ln"><input type="checkbox" checked data-st="train"> Estaciones de tren (Renfe)</label>
+<label class="ln"><input type="checkbox" checked data-st="subway"> Estaciones de Metro</label>
+<label class="ln"><input type="checkbox" checked data-st="light_rail"> Paradas Metro Ligero / Tranvía</label>
+<h3>🛤️ Vías (infraestructura)</h3>
+<label class="ln"><input type="checkbox" checked data-tr="1"> <span class="chip" style="background:#7b4aa8">AV</span> Alta velocidad (ancho estándar)</label>
+<label class="ln"><input type="checkbox" data-tr="0"> <span class="chip" style="background:#999">Conv</span> Convencional (ancho ibérico)</label>`;
+document.getElementById('layers').innerHTML=html;
+trackLayers[1].addTo(map);
+document.getElementById('legend').innerHTML=`Toca una línea para ver qué trenes pasan por ese tramo. Toca una estación para ver sus líneas.<br>Datos: © colaboradores de OpenStreetMap (ODbL), actualizados ${D.updated}. Pueden tener errores u omisiones.`;
+const P=document.getElementById('panel');
+P.addEventListener('change',e=>{const t=e.target;
+ if(t.dataset.line){t.checked?lineLayers[t.dataset.line].addTo(map):map.removeLayer(lineLayers[t.dataset.line])}
+ if(t.dataset.cat){P.querySelectorAll('[data-line^="'+t.dataset.cat+':"]').forEach(x=>{x.checked=t.checked;x.dispatchEvent(new Event('change',{bubbles:true}))})}
+ if(t.dataset.st){stOn[t.dataset.st]=t.checked;zoomStations()}
+ if(t.dataset.tr){t.checked?trackLayers[t.dataset.tr].addTo(map):map.removeLayer(trackLayers[t.dataset.tr])}});
+document.getElementById('tog').onclick=()=>P.classList.toggle('open');
+document.getElementById('cls').onclick=()=>P.classList.remove('open');
+
+// search
+const q=document.getElementById('q'),res=document.getElementById('res');
+const nrm=s=>s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+q.addEventListener('input',()=>{const v=nrm(q.value.trim());if(v.length<2){res.style.display='none';return}
+ const hits=stMarkers.filter(([s])=>nrm(s.n).includes(v)).slice(0,25);
+ res.innerHTML=hits.map(([s],i)=>`<div data-i="${stMarkers.findIndex(x=>x[0]===s)}">${s.n} <span class="small">· ${TYPE[s.t]}</span><div class="pl">${s.l.slice().sort(natural).map(chip).join('')}</div></div>`).join('')||'<div class="small">Sin resultados</div>';
+ res.style.display='block'});
+res.addEventListener('click',e=>{const d=e.target.closest('[data-i]');if(!d)return;const [s,m]=stMarkers[d.dataset.i];
+ res.style.display='none';q.blur();map.setView(s.p,15);stOn[s.t]=true;zoomStations();setTimeout(()=>m.openPopup(),300)});
+
+// location
+let me;document.getElementById('loc').onclick=()=>map.locate({setView:true,maxZoom:15});
+map.on('locationfound',e=>{me&&map.removeLayer(me);me=L.circleMarker(e.latlng,{radius:8,color:'#fff',weight:3,fillColor:'#1a73e8',fillOpacity:1}).addTo(map)});
+map.on('locationerror',()=>alert('No se pudo obtener tu ubicación'));
+</script>
+</body>
+</html>
